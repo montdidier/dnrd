@@ -150,7 +150,8 @@ static void give_help()
 "                            Set the DNS server.  You can specify an\n"
 "                            optional domain name, in which case a DNS\n"
 "                            request will only be sent to that server for\n"
-"                            names in that domain.\n"
+"                            names in that domain.  IPv6 addresses must\n"
+"                            use bracket notation: [::1]:domain\n"
 "                            (Can be used more than once for multiple or\n"
 "                            backup servers).\n"
 "    -S, --stats=N[+]        Send cache/query stats to syslog (LOG_INFO)\n"
@@ -196,11 +197,12 @@ static void give_help()
 #endif
 "    -M N      Set maximum number of open sockets to N\n"
 "    -r N      Set retry interval to N seconds\n"
-"    -s IPADDR(:domain)\n"
+"    -s IPADDR[:domain] or [IPv6ADDR]:domain\n"
 "              Set the DNS server.  You can specify an optional domain name,\n"
 "              in which case a DNS request will only be sent to that server\n"
-"              for names in that domain. (Can be used more than once for\n"
-"              multiple or backup servers)\n"
+"              for names in that domain. IPv6 addresses must use bracket\n"
+"              notation (e.g. [2001:db8::1]:example.com).\n"
+"              (Can be used more than once for multiple or backup servers)\n"
 "    -S N[+]   Send cache/query stats to syslog (LOG_INFO) every N seconds.\n"
 "              Stats will not be resetted if the '+' is added\n"
 "    -t N      Set forward DNS server timeout to N\n"
@@ -254,10 +256,20 @@ int parse_args(int argc, char **argv)
 	if (c == -1) break;
 	switch(c) {
 	  case 'a': {
-	      if (!inet_aton(optarg, &recv_addr.sin_addr)) {
+	      struct sockaddr_storage tmp;
+	      if (!addr_parse(optarg, &tmp)) {
 		  log_msg(LOG_ERR, "%s: Bad ip address \"%s\"\n",
 			  progname, optarg);
 		  exit(-1);
+	      }
+	      if (tmp.ss_family == AF_INET6) {
+		  memcpy(&recv_addr6.sin6_addr,
+			 &((struct sockaddr_in6 *)&tmp)->sin6_addr,
+			 sizeof(recv_addr6.sin6_addr));
+	      } else {
+		  memcpy(&recv_addr.sin_addr,
+			 &((struct sockaddr_in *)&tmp)->sin_addr,
+			 sizeof(recv_addr.sin_addr));
 	      }
 	      break;
 	  }
@@ -328,25 +340,46 @@ int parse_args(int argc, char **argv)
 	  }
 	  case 's': {
 	    domnode_t *p;
-	    char *s,*sep = strchr(optarg, (int)':');
-	    
+	    char *s, *sep, *ipstart;
+	    char ipbuf[INET6_ADDRSTRLEN];
+
+	    /* IPv6 addresses use bracket notation: [addr]:domain */
+	    if (optarg[0] == '[') {
+	      char *bracket = strchr(optarg, ']');
+	      if (!bracket) {
+		log_msg(LOG_ERR, "%s: Missing ']' in address \"%s\"\n",
+			progname, optarg);
+		exit(-1);
+	      }
+	      /* extract the address between brackets */
+	      size_t addrlen = bracket - optarg - 1;
+	      if (addrlen >= sizeof(ipbuf)) addrlen = sizeof(ipbuf) - 1;
+	      memcpy(ipbuf, optarg + 1, addrlen);
+	      ipbuf[addrlen] = '\0';
+	      ipstart = ipbuf;
+	      sep = (bracket[1] == ':') ? bracket + 1 : NULL;
+	    } else {
+	      ipstart = optarg;
+	      sep = strchr(optarg, (int)':');
+	    }
+
 	    if (sep) { /* is a domain specified? */
 	      s = make_cname(strnlwr(sep+1,200),200);
-	      *sep = 0;
+	      if (ipstart == optarg) *sep = 0;
 	      if ( (p=search_domnode(domain_list, s)) == NULL) {
 		p=add_domain(domain_list, load_balance, s, 200);
-		log_debug(1, "Added domain %s %s load balancing", sep+1, 
+		log_debug(1, "Added domain %s %s load balancing", sep+1,
 			  load_balance ? "with" : "without");
 	      } else {
 		free(s);
 	      }
 	    } else p=domain_list;
-	    if (!add_srv(last_srvnode(p->srvlist), optarg)) {
+	    if (!add_srv(last_srvnode(p->srvlist), ipstart)) {
 	      log_msg(LOG_ERR, "%s: Bad ip address \"%s\"\n",
-		      progname, optarg);
+		      progname, ipstart);
 	      exit(-1);
 	    } else {
-	      log_debug(1, "Server %s added to domain %s", optarg, 
+	      log_debug(1, "Server %s added to domain %s", ipstart,
 			sep ? sep+1:"(default)");
 	    }
 	    if (p->roundrobin != load_balance) {
@@ -354,7 +387,7 @@ int parse_args(int argc, char **argv)
 	      log_debug(1, "Turned on load balancing for domain %s",
 			cname2asc(p->domain));
 	    }
-	    if (sep) *sep = ':';
+	    if (sep && ipstart == optarg) *sep = ':';
 	    break;
 	  }
 	case 'S': {

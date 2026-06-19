@@ -137,10 +137,9 @@ static void dnrd_root_sanity_check(void) {
 
 /***************************************************************************/
 void init_socket(void) {
-   struct servent    *servent;   /* Let's be good and find the port numbers
-                                    the right way */
    struct servent    *servent_udp;
    struct servent    *servent_tcp;
+   in_port_t         dns_port;
 
    /*
     * Pretend we don't know that we want port 53
@@ -150,10 +149,11 @@ void init_socket(void) {
    if (servent_udp->s_port != servent_tcp->s_port)
       log_err_exit(-1, "domain ports for udp & tcp differ. "
             "Check /etc/services");
-   recv_addr.sin_port = servent_udp ? servent_udp->s_port : htons(53);
+   dns_port = servent_udp ? servent_udp->s_port : htons(53);
+   recv_addr.sin_port = dns_port;
 
    /*
-    * Setup our DNS query reception socket.
+    * Setup our IPv4 DNS query reception socket.
     */
    if ((isock = socket(AF_INET, SOCK_DGRAM, 0)) < 0) {
       log_err_exit(-1, "isock: Couldn't open socket");
@@ -166,7 +166,31 @@ void init_socket(void) {
       log_err_exit(-1, "isock: Couldn't bind local address");
 
    /*
-    * Setup our DNS tcp proxy socket.
+    * Setup our IPv6 DNS query reception socket.
+    */
+   if (enable_ipv6) {
+      recv_addr6.sin6_port = dns_port;
+      if ((i6sock = socket(AF_INET6, SOCK_DGRAM, 0)) < 0) {
+         log_msg(LOG_WARNING, "i6sock: Couldn't open IPv6 socket, "
+               "IPv6 disabled");
+         enable_ipv6 = 0;
+      } else {
+         int opt = 1;
+         setsockopt(i6sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+         setsockopt(i6sock, IPPROTO_IPV6, IPV6_V6ONLY, &opt, sizeof(opt));
+         if (bind(i6sock, (struct sockaddr *)&recv_addr6,
+                  sizeof(recv_addr6)) < 0) {
+            log_msg(LOG_WARNING, "i6sock: Couldn't bind IPv6 address, "
+                  "IPv6 disabled");
+            close(i6sock);
+            i6sock = -1;
+            enable_ipv6 = 0;
+         }
+      }
+   }
+
+   /*
+    * Setup our DNS tcp proxy sockets.
     */
 #ifdef ENABLE_TCP
    if ((tcpsock = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
@@ -179,6 +203,26 @@ void init_socket(void) {
       log_err_exit(-1, "tcpsock: Couldn't bind local address");
    if (listen(tcpsock, 5) != 0)
       log_err_exit(-1, "tcpsock: Can't listen");
+
+   if (enable_ipv6) {
+      if ((tcp6sock = socket(AF_INET6, SOCK_STREAM, 0)) < 0) {
+         log_msg(LOG_WARNING, "tcp6sock: Couldn't open IPv6 TCP socket");
+      } else {
+         int opt = 1;
+         setsockopt(tcp6sock, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+         setsockopt(tcp6sock, IPPROTO_IPV6, IPV6_V6ONLY, &opt, sizeof(opt));
+         if (bind(tcp6sock, (struct sockaddr *)&recv_addr6,
+                  sizeof(recv_addr6)) < 0) {
+            log_msg(LOG_WARNING, "tcp6sock: Couldn't bind IPv6 TCP address");
+            close(tcp6sock);
+            tcp6sock = -1;
+         } else if (listen(tcp6sock, 5) != 0) {
+            log_msg(LOG_WARNING, "tcp6sock: Can't listen");
+            close(tcp6sock);
+            tcp6sock = -1;
+         }
+      }
+   }
 #endif
 }
 
@@ -213,6 +257,10 @@ int main(int argc, char *argv[])
     */
    memset(&recv_addr, 0, sizeof(recv_addr));
    recv_addr.sin_family = AF_INET;
+
+   memset(&recv_addr6, 0, sizeof(recv_addr6));
+   recv_addr6.sin6_family = AF_INET6;
+   recv_addr6.sin6_addr = in6addr_any;
 
    openlog(progname, LOG_PID, LOG_DAEMON);
 
@@ -310,8 +358,7 @@ int main(int argc, char *argv[])
    do {
       s=p->srvlist;
       while ((s=s->next) != p->srvlist) {
-         s->addr.sin_family = AF_INET;
-         s->addr.sin_port   = htons(53);
+         addr_set_port(&s->addr, htons(53));
       }
       /* set the first server as current */
       p->current = p->srvlist->next;

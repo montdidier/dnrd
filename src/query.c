@@ -60,8 +60,9 @@ void query_init() {
 /* create a new query, and open a socket to the server */
 query_t *query_create(domnode_t *d, srvnode_t *s) {
   query_t *q;
+  int family;
 #ifdef RANDOM_SRC
-  struct sockaddr_in my_addr;
+  struct sockaddr_storage my_addr;
 #endif
 
   /* should never be called with no server */
@@ -89,9 +90,10 @@ query_t *query_create(domnode_t *d, srvnode_t *s) {
 
   /* set the default time to live value */
   q->ttl = forward_timeout;
-  
-  /* open a new socket */
-  if ((q->sock = socket(AF_INET, SOCK_DGRAM, 0)) < 0) {
+
+  /* open a socket matching the server's address family */
+  family = addr_family(&s->addr);
+  if ((q->sock = socket(family, SOCK_DGRAM, 0)) < 0) {
     log_msg(LOG_ERR, "query_create: Couldn't open socket");
     free(q);
     return NULL;
@@ -100,20 +102,32 @@ query_t *query_create(domnode_t *d, srvnode_t *s) {
   /* bind to random source port */
 #ifdef RANDOM_SRC
   memset(&my_addr, 0, sizeof(my_addr));
-  my_addr.sin_family = AF_INET;
-  my_addr.sin_addr.s_addr = INADDR_ANY;
-
-  my_addr.sin_port = htons(myrand(65536-1026) + 1025);
-  while ((bind(q->sock, (struct sockaddr *)&my_addr, 
-      sizeof(struct sockaddr))) == -1) {
-
-    if (errno != EADDRINUSE) {
-      log_msg(LOG_WARNING, "bind: %s", strerror(errno));
-      break;
+  if (family == AF_INET6) {
+    struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)&my_addr;
+    a6->sin6_family = AF_INET6;
+    a6->sin6_addr = in6addr_any;
+    a6->sin6_port = htons(myrand(65536-1026) + 1025);
+    while ((bind(q->sock, (struct sockaddr *)&my_addr,
+        sizeof(struct sockaddr_in6))) == -1) {
+      if (errno != EADDRINUSE) {
+        log_msg(LOG_WARNING, "bind: %s", strerror(errno));
+        break;
+      }
+      a6->sin6_port = htons(myrand(65535-1026) + 1025);
     }
-
-    /* try another port */
-    my_addr.sin_port = htons(myrand(65535-1026) + 1025);
+  } else {
+    struct sockaddr_in *a4 = (struct sockaddr_in *)&my_addr;
+    a4->sin_family = AF_INET;
+    a4->sin_addr.s_addr = INADDR_ANY;
+    a4->sin_port = htons(myrand(65536-1026) + 1025);
+    while ((bind(q->sock, (struct sockaddr *)&my_addr,
+        sizeof(struct sockaddr_in))) == -1) {
+      if (errno != EADDRINUSE) {
+        log_msg(LOG_WARNING, "bind: %s", strerror(errno));
+        break;
+      }
+      a4->sin_port = htons(myrand(65535-1026) + 1025);
+    }
   }
 #endif
 
@@ -156,30 +170,29 @@ query_t *query_get_new(domnode_t *dom, srvnode_t *srv) {
 
 
 /* get qid, rewrite and add to list. Retruns the query before the added  */
-query_t *query_add(domnode_t *dom, srvnode_t *srv, 
-		   const struct sockaddr_in* client, char* msg, 
-		   unsigned len) {
+query_t *query_add(domnode_t *dom, srvnode_t *srv,
+		   const struct sockaddr_storage *client, socklen_t client_len,
+		   char *msg, unsigned len) {
 
   query_t *q, *p, *oldtail;
   unsigned short client_qid = *((unsigned short *)msg);
   time_t now = time(NULL);
 
-  /* 
-     look if the query are in the list 
-     if it is, don't add it again. 
+  /*
+     look if the query are in the list
+     if it is, don't add it again.
   */
   for (p=&qlist; p->next != &qlist; p = p->next) {
     if ((p->next->client_qid == client_qid) &&
-        ((p->next->client.sin_addr.s_addr == client->sin_addr.s_addr) &&
-         (p->next->client.sin_port == client->sin_port))) {
+        (addr_cmp(&p->next->client, client) == 0)) {
 
-      char client_ip[INET_ADDRSTRLEN];
+      char client_ip[INET6_ADDRSTRLEN];
 
-      inet_ntop(AF_INET, &(client->sin_addr), client_ip, sizeof(*client));
+      addr_ntop(client, client_ip, sizeof(client_ip));
 
       log_debug(2, "Query ID %hu from client %s:%hu already in list. "
-        "Count=%hu", 
-               ntohs(client_qid), client_ip, ntohs(client->sin_port),
+        "Count=%hu",
+               ntohs(client_qid), client_ip, ntohs(addr_port(client)),
         p->next->client_count++);
 
       dump_dnspacket("duplicate query", (unsigned char *)msg, len);
@@ -197,7 +210,8 @@ query_t *query_add(domnode_t *dom, srvnode_t *srv,
   }
 
   q->client_qid = client_qid;
-  memcpy(&(q->client), client, sizeof(struct sockaddr_in));
+  memcpy(&(q->client), client, sizeof(struct sockaddr_storage));
+  q->client_len = client_len;
   q->client_time = now;
   q->client_count = 1;
 
@@ -263,9 +277,10 @@ int query_count(void) {
 
 void query_dump_list(void) {
   query_t *p;
+  char addr_buf[INET6_ADDRSTRLEN];
   for (p=&qlist; p->next != &qlist; p=p->next) {
-    log_debug(2, "srv=%s, myqid=%i, client_qid=%i", 
-	      inet_ntoa(p->next->srv->addr.sin_addr), p->next->my_qid, 
-	      p->next->client_qid);
+    log_debug(2, "srv=%s, myqid=%i, client_qid=%i",
+	      addr_ntop(&p->next->srv->addr, addr_buf, sizeof(addr_buf)),
+	      p->next->my_qid, p->next->client_qid);
   }
 }

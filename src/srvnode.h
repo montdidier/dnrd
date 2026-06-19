@@ -29,7 +29,7 @@
 
 typedef struct _srvnode {
   /*  int                 sock;*/ /* the communication socket */
-  struct sockaddr_in  addr;      /* IP address of server */
+  struct sockaddr_storage addr;  /* IP address of server (IPv4 or IPv6) */
   time_t              inactive; /* is this server active? */
   unsigned int        send_count;
   int                 send_time;

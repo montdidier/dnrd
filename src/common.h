@@ -85,10 +85,10 @@
 
 struct dnssrv_t {
   int                    sock;      /* for communication with server */
-  struct sockaddr_in     addr;      /* IP address of server */
+  struct sockaddr_storage addr;    /* IP address of server (IPv4 or IPv6) */
   char*                  domain;    /* optional domain to match.  Set to
 					 zero for a default server */
-  
+
 };
 
 
@@ -96,11 +96,15 @@ extern const char*         version;   /* the version number for this program */
 extern const char*         progname;  /* the name of this program */
 extern int                 opt_debug; /* debugging option */
 extern char                pid_file[256]; /* File containing current daemon's PID */
-extern int                 isock;     /* for communication with clients */
+extern int                 isock;     /* for communication with IPv4 clients */
+extern int                 i6sock;    /* for communication with IPv6 clients */
 extern int                 tcpsock;   /* same as isock, but for tcp requests */
+extern int                 tcp6sock;  /* same as tcpsock, but for IPv6 */
 extern int                 select_timeout; /* select timeout in seconds */
 extern int                 forward_timeout; /* timeout for forward DNS */
-extern struct sockaddr_in  recv_addr; /* address on which we receive queries */
+extern struct sockaddr_in  recv_addr; /* IPv4 address on which we receive queries */
+extern struct sockaddr_in6 recv_addr6; /* IPv6 address on which we receive queries */
+extern int                 enable_ipv6; /* whether IPv6 listening is enabled */
 #ifndef __CYGWIN__
 extern uid_t               daemonuid; /* to switch to once daemonised */
 extern gid_t               daemongid; /* to switch to once daemonised */
@@ -154,6 +158,15 @@ char *cname2asc(const char *cname);
 
 /* Dumping DNS packets */
 int dump_dnspacket(char *type, unsigned char *packet, int len);
+
+/* Address utility functions for IPv4/IPv6 */
+int addr_family(const struct sockaddr_storage *addr);
+socklen_t addr_len(const struct sockaddr_storage *addr);
+in_port_t addr_port(const struct sockaddr_storage *addr);
+void addr_set_port(struct sockaddr_storage *addr, in_port_t port);
+const char *addr_ntop(const struct sockaddr_storage *addr, char *buf, size_t buflen);
+int addr_cmp(const struct sockaddr_storage *a, const struct sockaddr_storage *b);
+int addr_parse(const char *str, struct sockaddr_storage *addr);
 
 
 #endif  /* _DNRD_COMMON_H_ */

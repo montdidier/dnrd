@@ -38,7 +38,7 @@ typedef  struct randctx  randctx;
 */
 void randinit(/*_ randctx *r, word flag _*/);
 
-void isaac(/*_ randctx *r _*/);
+void isaac(randctx *r);
 
 
 /*

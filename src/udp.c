@@ -57,11 +57,13 @@ static int udp_send(int sock, srvnode_t *srv, void *msg, int len)
     time_t now = time(NULL);
     rc = sendto(sock, msg, len, 0,
 		(const struct sockaddr *) &srv->addr,
-		sizeof(struct sockaddr_in));
+		addr_len(&srv->addr));
 
     if (rc != len) {
-	log_msg(LOG_ERR, "sendto error: %s: ",
-		inet_ntoa(srv->addr.sin_addr), strerror(errno));
+	char addr_buf[INET6_ADDRSTRLEN];
+	log_msg(LOG_ERR, "sendto error: %s: %s",
+		addr_ntop(&srv->addr, addr_buf, sizeof(addr_buf)),
+		strerror(errno));
 	return (rc);
     }
     if ((srv->send_time == 0)) srv->send_time = now;
@@ -93,21 +95,21 @@ int send2current(query_t *q, void *msg, const int len) {
  * know the correct reply via master, caching, etc.), or forwarding them to
  * an appropriate DNS server.
  */
-query_t *udp_handle_request()
+query_t *udp_handle_request_on(int sock)
 {
-    unsigned           addr_len;
+    socklen_t          from_len;
     int                len;
     const int          maxsize = UDP_MAXSIZE;
     static char        msg[UDP_MAXSIZE+4];
-    struct sockaddr_in from_addr;
+    struct sockaddr_storage from_addr;
     int                fwd;
     domnode_t          *dptr;
     query_t *q, *prev;
 
     /* Read in the message */
-    addr_len = sizeof(struct sockaddr_in);
-    len = recvfrom(isock, msg, maxsize, 0,
-		   (struct sockaddr *)&from_addr, &addr_len);
+    from_len = sizeof(from_addr);
+    len = recvfrom(sock, msg, maxsize, 0,
+		   (struct sockaddr *)&from_addr, &from_len);
     if (len < 0) {
 	log_debug(1, "recvfrom error %s", strerror(errno));
 	return NULL;
@@ -122,8 +124,8 @@ query_t *udp_handle_request()
 
     /* If we already know the answer, send it and we're done */
     if (fwd == 0) {
-	if (sendto(isock, msg, len, 0, (const struct sockaddr *)&from_addr,
-		   addr_len) != len) {
+	if (sendto(sock, msg, len, 0, (const struct sockaddr *)&from_addr,
+		   from_len) != len) {
 	    log_debug(1, "sendto error %s", strerror(errno));
 	}
 	return NULL;
@@ -132,12 +134,9 @@ query_t *udp_handle_request()
 
     /* dptr->current should never be NULL it is checked in handle_query */
 
-    //    dnsquery_add(&from_addr, msg, len);
-    // if (!send2current(dptr, msg, len)) {
-
     /* rewrite msg, get id and add to list*/
 
-    if ((prev=query_add(dptr, dptr->current, &from_addr, msg, len)) == NULL){
+    if ((prev=query_add(dptr, dptr->current, &from_addr, from_len, msg, len)) == NULL){
       /* of some reason we could not get any new queries. we have to
 	 drop this packet */
       return NULL;
@@ -166,12 +165,12 @@ query_t *udp_handle_request()
        * For this feature dnrd has to run on the gateway
        * machine.
        */
-      
+
       if ((packetlen = master_dontknow(msg, len, packet)) > 0) {
 	query_delete_next(prev);
 	return NULL;
-	if (sendto(isock, msg, len, 0, (const struct sockaddr *)&from_addr,
-		   addr_len) != len) {
+	if (sendto(sock, msg, len, 0, (const struct sockaddr *)&from_addr,
+		   from_len) != len) {
 	  log_debug(1, "sendto error %s", strerror(errno));
 	  return NULL;
 	}
@@ -179,6 +178,11 @@ query_t *udp_handle_request()
 #endif
     }
     return q;
+}
+
+query_t *udp_handle_request()
+{
+    return udp_handle_request_on(isock);
 }
 
 /*
@@ -192,28 +196,37 @@ query_t *udp_handle_request()
  */
 static int reply_recv(query_t *q, void *msg, int len)
 {
-    int	rc, fromlen;
-    struct sockaddr_in from;
+    int	rc;
+    socklen_t fromlen;
+    struct sockaddr_storage from;
+    char addr_buf[INET6_ADDRSTRLEN];
 
-    fromlen = sizeof(struct sockaddr_in);
+    fromlen = sizeof(from);
     rc = recvfrom(q->sock, msg, len, 0,
 		  (struct sockaddr *) &from, &fromlen);
 
     if (rc == -1) {
 	log_msg(LOG_ERR, "recvfrom error: %s",
-		inet_ntoa(q->srv->addr.sin_addr));
+		addr_ntop(&q->srv->addr, addr_buf, sizeof(addr_buf)));
 	return (-1);
     }
     else if (rc > len) {
 	log_msg(LOG_NOTICE, "packet too large: %s",
-		inet_ntoa(q->srv->addr.sin_addr));
+		addr_ntop(&q->srv->addr, addr_buf, sizeof(addr_buf)));
 	return (0);
     }
-    else if (memcmp(&from.sin_addr, &q->srv->addr.sin_addr,
-		    sizeof(from.sin_addr)) != 0) {
-	log_msg(LOG_WARNING, "unexpected server: %s",
-		inet_ntoa(from.sin_addr));
-	return (0);
+    else {
+	/* only compare IP address, not port (server may reply from ephemeral port) */
+	struct sockaddr_storage srv_noport, from_noport;
+	memcpy(&srv_noport, &q->srv->addr, sizeof(srv_noport));
+	memcpy(&from_noport, &from, sizeof(from_noport));
+	addr_set_port(&srv_noport, 0);
+	addr_set_port(&from_noport, 0);
+	if (addr_cmp(&from_noport, &srv_noport) != 0) {
+	    log_msg(LOG_WARNING, "unexpected server: %s",
+		    addr_ntop(&from, addr_buf, sizeof(addr_buf)));
+	    return (0);
+	}
     }
 
     return (rc);
@@ -230,11 +243,10 @@ static int reply_recv(query_t *q, void *msg, int len)
  */
 void udp_handle_reply(query_t *prev)
 {
-  //    const int          maxsize = 512; /* According to RFC 1035 */
     static char        msg[UDP_MAXSIZE+4];
     int                len;
-    unsigned           addr_len;
     query_t *q = prev->next;
+    char addr_buf[INET6_ADDRSTRLEN];
 
     log_debug(3, "handling socket %i", q->sock);
     if ((len = reply_recv(q, msg, UDP_MAXSIZE)) < 0)
@@ -243,7 +255,7 @@ void udp_handle_reply(query_t *prev)
 	query_delete_next(prev);
 	return; /* recv error */
       }
-    
+
     /* do basic checking */
     if (check_reply(q->srv, msg, len) < 0) {
       log_debug(1, "check_reply failed");
@@ -258,30 +270,34 @@ void udp_handle_reply(query_t *prev)
     }
 
     dump_dnspacket("reply", msg, len);
-    addr_len = sizeof(struct sockaddr_in);
 
     /* was this a dummy reactivate query? */
     if (q->domain != NULL) {
+      int reply_sock;
+
       /* no, lets cache the reply and send to client */
       cache_dnspacket(msg, len, q->srv);
+
+      /* pick the right listening socket to reply from */
+      reply_sock = (q->client.ss_family == AF_INET6) ? i6sock : isock;
 
       /* set the client qid */
       *((unsigned short *)msg) = q->client_qid;
       log_debug(3, "Forwarding the reply to the host %s",
-		inet_ntoa(q->client.sin_addr));
-      if (sendto(isock, msg, len, 0,
+		addr_ntop(&q->client, addr_buf, sizeof(addr_buf)));
+      if (sendto(reply_sock, msg, len, 0,
 		 (const struct sockaddr *)&q->client,
-		 addr_len) != len) {
+		 q->client_len) != len) {
 	log_debug(1, "sendto error %s", strerror(errno));
       }
     } else {
       log_debug(2, "We got a reactivation dummy reply. Cool!");
     }
-      
+
     /* this server is obviously alive, we reset the counters */
     q->srv->send_time = 0;
     if (q->srv->inactive) log_debug(1, "Reactivating server %s",
-				 inet_ntoa(q->srv->addr.sin_addr));
+				 addr_ntop(&q->srv->addr, addr_buf, sizeof(addr_buf)));
     q->srv->inactive = 0;
     /* remove query from list and destroy it */
     query_delete_next(prev);
@@ -311,20 +327,23 @@ int udp_send_dummy(srvnode_t *s) {
     /*    0x00, 0x01  */ /* QCLASS: IN */
   };
   query_t *q;
-  struct sockaddr_in srcaddr;
+  struct sockaddr_storage srcaddr;
+  char addr_buf[INET6_ADDRSTRLEN];
 
   /* should not happen */
   assert(s != NULL);
 
-  if ((q=query_add(NULL, s, &srcaddr, dnsbuf, sizeof(dnsbuf))) != NULL) {
+  memset(&srcaddr, 0, sizeof(srcaddr));
+  srcaddr.ss_family = addr_family(&s->addr);
+
+  if ((q=query_add(NULL, s, &srcaddr, addr_len(&srcaddr),
+		   (char *)dnsbuf, sizeof(dnsbuf))) != NULL) {
     int rc;
     q = q->next; /* query add returned the query 1 before in list */
     /* don't let those queries live too long */
     q->ttl = reactivate_interval;
-    memset(&srcaddr, 0, sizeof(srcaddr));
-    log_debug(2, "Sending dummy id=%i to %s", ((unsigned short *)dnsbuf)[0], 
-	      inet_ntoa(s->addr.sin_addr));
-    /*  return dnssend(s, &dnsbuf, sizeof(dnsbuf)); */
+    log_debug(2, "Sending dummy id=%i to %s", ((unsigned short *)dnsbuf)[0],
+	      addr_ntop(&s->addr, addr_buf, sizeof(addr_buf)));
     rc=udp_send(q->sock, s, dnsbuf, sizeof(dnsbuf));
     ((unsigned short *)dnsbuf)[0]++;
     return rc;

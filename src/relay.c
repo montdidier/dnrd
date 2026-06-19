@@ -89,7 +89,7 @@ char *set_srvfail(char *msg, const int len) {
  *
  * Assumptions: There is only one request per message.
  */
-int handle_query(const struct sockaddr_in *fromaddrp, char *msg, int *len,
+int handle_query(const struct sockaddr_storage *fromaddrp, char *msg, int *len,
 		 domnode_t **dptr)
 
 {
@@ -104,7 +104,7 @@ int handle_query(const struct sockaddr_in *fromaddrp, char *msg, int *len,
 	if (dump_dnspacket("query", msg, *len) < 0)
 	  log_debug(3, "Format error");
     }
-   
+
 #ifndef EXCLUDE_MASTER
     /* First, check to see if we are master server */
     if ((replylen = master_lookup(msg, *len)) > 0) {
@@ -142,7 +142,7 @@ int handle_query(const struct sockaddr_in *fromaddrp, char *msg, int *len,
     /* Send to a server until it "times out". */
     if (d->current) {
       time_t now = time(NULL);
-      if ((d->current->send_time != 0) 
+      if ((d->current->send_time != 0)
 	  && (forward_timeout != 0)
 	  && (reactivate_interval != 0)
 	  && (now - d->current->send_time > forward_timeout)) {
@@ -151,8 +151,9 @@ int handle_query(const struct sockaddr_in *fromaddrp, char *msg, int *len,
     }
 
     if (d->current) {
+	char addr_buf[INET6_ADDRSTRLEN];
 	log_debug(3, "Forwarding the query to DNS server %s",
-		  inet_ntoa(d->current->addr.sin_addr));
+		  addr_ntop(&d->current->addr, addr_buf, sizeof(addr_buf)));
     } else {
       log_debug(3, "All servers deactivated. Replying with \"Server failure\"");
       if (!set_srvfail(msg, *len)) return -1;
@@ -215,14 +216,16 @@ void srv_stats(time_t interval) {
   domnode_t *d=domain_list;
   time_t now = time(NULL);
   static time_t last=0;
-  
+  char addr_buf[INET6_ADDRSTRLEN];
+
   if (last + interval > now) {
     last = now;
     do {
-      if ((s=d->srvlist)) 
+      if ((s=d->srvlist))
 	while ((s=s->next) != d->srvlist)
 	  log_debug(1, "stats for %s: send count=%i",
-		    inet_ntoa(s->addr.sin_addr), s->send_count);
+		    addr_ntop(&s->addr, addr_buf, sizeof(addr_buf)),
+		    s->send_count);
     } while ((d=d->next) != domain_list);
   }
 }
@@ -261,11 +264,18 @@ void run()
 
   FD_ZERO(&fdmaster);
   FD_SET(isock,   &fdmaster);
+  maxsock = isock;
+  if (i6sock >= 0) {
+    FD_SET(i6sock, &fdmaster);
+    if (i6sock > maxsock) maxsock = i6sock;
+  }
 #ifdef ENABLE_TCP
   FD_SET(tcpsock, &fdmaster);
-  maxsock = (tcpsock > isock) ? tcpsock : isock;
-#else
-  maxsock = isock;
+  if (tcpsock > maxsock) maxsock = tcpsock;
+  if (tcp6sock >= 0) {
+    FD_SET(tcp6sock, &fdmaster);
+    if (tcp6sock > maxsock) maxsock = tcp6sock;
+  }
 #endif
 
   init_sig_handler(&orig_sigmask);
@@ -309,10 +319,16 @@ void run()
 #ifdef ENABLE_TCP
       /* Check for incoming TCP requests */
       if (FD_ISSET(tcpsock, &fdread)) tcp_handle_request();
+      if (tcp6sock >= 0 && FD_ISSET(tcp6sock, &fdread)) tcp_handle_request6();
 #endif
       /* Check for new DNS queries */
       if (FD_ISSET(isock, &fdread)) {
-	q = udp_handle_request();
+	q = udp_handle_request_on(isock);
+	if (q != NULL) {
+	}
+      }
+      if (i6sock >= 0 && FD_ISSET(i6sock, &fdread)) {
+	q = udp_handle_request_on(i6sock);
 	if (q != NULL) {
 	}
       }

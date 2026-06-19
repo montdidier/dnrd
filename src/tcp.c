@@ -55,8 +55,8 @@
 
 typedef struct tcp_handle_info {
     int	               connect;
-    struct sockaddr_in client;
-    unsigned           len;
+    struct sockaddr_storage client;
+    socklen_t          len;
 } tcp_handle_t;
 
 /*
@@ -77,19 +77,20 @@ static void alarm_handler(int dummy)
  *
  * Returns: the opened socket on success, -1 on failure.
  */
-static int ip_open(struct sockaddr_in server, unsigned int port)
+static int ip_open(struct sockaddr_storage *server, unsigned int port)
 {
     int	sock;
+    int family = server->ss_family;
 
-    sock = socket(PF_INET, SOCK_STREAM, IPPROTO_IP);
+    sock = socket(family, SOCK_STREAM, IPPROTO_IP);
     if (sock < 0) return (-1);
 
-    server.sin_family = AF_INET;
-    server.sin_port   = htons(port);
+    addr_set_port(server, htons(port));
 
     signal(SIGALRM, alarm_handler);
     alarm(10);
-    if (connect(sock, (struct sockaddr *) &server, sizeof(server)) < 0) {
+    if (connect(sock, (struct sockaddr *) server, addr_len(server)) < 0) {
+	close(sock);
 	return (-1);
     }
 
@@ -97,7 +98,7 @@ static int ip_open(struct sockaddr_in server, unsigned int port)
     signal(SIGALRM, SIG_DFL);
 
     return (sock);
-}	
+}
 
 /*
  * tcp_handler() - This function accepts an incoming connection on
@@ -116,7 +117,7 @@ static void *tcp_handler(tcp_handle_t *dummy)
     fd_set	       connection, available;
     unsigned short     tcpsize;
     int	               connect = arg->connect;
-    struct sockaddr_in client  = arg->client;
+    struct sockaddr_storage client = arg->client;
     domnode_t *d =domain_list;
     srvnode_t *s;
 
@@ -246,7 +247,7 @@ static void *tcp_handler(tcp_handle_t *dummy)
 	    else if (retn == 1) {
 	      s = dptr->current;
 	      if (s->tcp == -1) {
-		s->tcp = ip_open(s->addr, 53);
+		s->tcp = ip_open(&s->addr, 53);
 		if (s->tcp < 0) {
 		  log_msg(LOG_ERR, "[%d] Can't connect to server",
 			  getpid());
@@ -293,7 +294,7 @@ static void *tcp_handler(tcp_handle_t *dummy)
  */
 
 
-void tcp_handle_request()
+static void tcp_accept_on(int listen_sock)
 {
     tcp_handle_t *arg;
 #ifdef ENABLE_PTHREADS
@@ -305,7 +306,7 @@ void tcp_handle_request()
     arg = (tcp_handle_t *)allocate(sizeof(tcp_handle_t));
     arg->len = sizeof(arg->client);
 
-    arg->connect = accept(tcpsock, (struct sockaddr *) &(arg->client), 
+    arg->connect = accept(listen_sock, (struct sockaddr *) &(arg->client),
 			  &(arg->len));
     if (arg->connect < 0) {
 	log_msg(LOG_ERR, "accept error for TCP connection");
@@ -316,7 +317,7 @@ void tcp_handle_request()
 #ifdef ENABLE_PTHREADS
     pthread_attr_init (&attr);
     pthread_attr_setdetachstate (&attr, PTHREAD_CREATE_DETACHED);
-    log_debug("creating a thread (parent=%d)", getpid());
+    log_debug(1, "creating a thread (parent=%d)", getpid());
     if (pthread_create(&t, &attr, (void *)&tcp_handler, (void *)arg)) {
 	log_msg(LOG_ERR, "Couldn't spawn thread to handle tcp connection");
 	free(arg);
@@ -331,6 +332,15 @@ void tcp_handle_request()
     close(arg->connect);
     free(arg);
 #endif
-    
+}
+
+void tcp_handle_request()
+{
+    tcp_accept_on(tcpsock);
+}
+
+void tcp_handle_request6()
+{
+    tcp_accept_on(tcp6sock);
 }
 #endif

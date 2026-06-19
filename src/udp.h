@@ -23,8 +23,9 @@
 #include "srvnode.h"
 #include "query.h"
 
-/* Function to call when a message is available on isock */
+/* Function to call when a message is available on a listening socket */
 /* returns the new query */
+query_t *udp_handle_request_on(int sock);
 query_t *udp_handle_request();
 
 /* Call this to handle upd DNS replies */

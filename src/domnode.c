@@ -167,18 +167,21 @@ domnode_t *search_subdomnode(domnode_t *head, const char *name,
 
 /* wrapper for setting current server */
 srvnode_t *set_current(domnode_t *d, srvnode_t *s) {
+  char addr_buf[INET6_ADDRSTRLEN];
   assert(d!=NULL);
   //  if (d == NULL) return NULL;
   if (s) {
     if (d->roundrobin) {
       log_debug(3, "Setting server %s for domain %s",
-		inet_ntoa(s->addr.sin_addr), cname2asc(d->domain));
+		addr_ntop(&s->addr, addr_buf, sizeof(addr_buf)),
+		cname2asc(d->domain));
     } else {
       log_msg(LOG_NOTICE, "Setting server %s for domain %s",
-		inet_ntoa(s->addr.sin_addr), cname2asc(d->domain));
+		addr_ntop(&s->addr, addr_buf, sizeof(addr_buf)),
+		cname2asc(d->domain));
     }
-  } else 
-    log_msg(LOG_WARNING, "No active servers for domain %s", 
+  } else
+    log_msg(LOG_WARNING, "No active servers for domain %s",
 	    cname2asc(d->domain));
   return (d->current = s);
 }
@@ -204,14 +207,15 @@ srvnode_t *next_active(domnode_t *d) {
 
 
 /* deactivate current server
-   Returns: next active server, NULL if there are none 
+   Returns: next active server, NULL if there are none
 */
 srvnode_t *deactivate_current(domnode_t *d) {
+  char addr_buf[INET6_ADDRSTRLEN];
   assert(d!=NULL);
   if (d->current) {
     d->current->inactive = time(NULL);
     log_msg(LOG_NOTICE, "Deactivating DNS server %s",
-	      inet_ntoa(d->current->addr.sin_addr));
+	      addr_ntop(&d->current->addr, addr_buf, sizeof(addr_buf)));
   }
   return set_current(d, next_active(d));
 }

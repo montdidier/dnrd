@@ -39,7 +39,8 @@ typedef struct _query {
 
   unsigned short my_qid; /* the local qid */
   unsigned short client_qid; /* the qid from the client */
-  struct sockaddr_in client; /* */
+  struct sockaddr_storage client; /* client address (IPv4 or IPv6) */
+  socklen_t client_len; /* length of client address */
 
   /*  int send_count; * number of retries */
   /*  time_t send_time; * time of last sent packet */
@@ -61,8 +62,9 @@ void query_init(void);
 query_t *query_create(domnode_t *d, srvnode_t *s);
 query_t *query_destroy(query_t *q);
 query_t *query_get_new(domnode_t *dom, srvnode_t *srv);
-query_t *query_add(domnode_t *dom, srvnode_t *srv, const struct sockaddr_in* client, char* msg, 
-		   unsigned len);
+query_t *query_add(domnode_t *dom, srvnode_t *srv,
+		   const struct sockaddr_storage *client, socklen_t client_len,
+		   char *msg, unsigned len);
 query_t *query_delete_next(query_t *q);
 void query_timeout(time_t age);
 void query_stats(time_t interval);

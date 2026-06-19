@@ -33,6 +33,7 @@
 #include <assert.h>
 #include <string.h>
 #include <errno.h>
+#include <arpa/inet.h>
 #include "common.h"
 #include "lib.h"
 #include "dns.h"
@@ -54,9 +55,12 @@ const char*         progname = 0;
 char          	    pid_file[256] = PID_FILE;
 
 int                 isock = -1;
+int                 i6sock = -1;
 #ifdef ENABLE_TCP
 int                 tcpsock = -1;
+int                 tcp6sock = -1;
 #endif
+int                 enable_ipv6 = 1;
 int                 select_timeout = SELECT_TIMEOUT;
 int                 forward_timeout = FORWARD_TIMEOUT;
 //int                 load_balance = 0;
@@ -108,8 +112,9 @@ struct sockaddr_in recv_addr = { AF_INET, 53, { INADDR_ANY } };
 #endif
 */
 
-/* init recv_addr in main.c instead of here */ 
+/* init recv_addr in main.c instead of here */
 struct sockaddr_in recv_addr;
+struct sockaddr_in6 recv_addr6;
 
 #ifdef ENABLE_PIDFILE
 /* check if a pid is running 
@@ -276,8 +281,10 @@ void cleanexit(int status)
 
     log_debug(1, "Shutting down...\n");
     if (isock >= 0) close(isock);
+    if (i6sock >= 0) close(i6sock);
 #ifdef ENABLE_TCP
     if (tcpsock >= 0) close(tcpsock);
+    if (tcp6sock >= 0) close(tcp6sock);
 #endif
     /*
     for (i = 0; i < serv_cnt; i++) {
@@ -371,9 +378,73 @@ char *cname2asc(const char *cname) {
   /* Note: we don't really check the size of the incomming cname. but
      according to RFC 1035 a name must not be bigger than 255 octets.
    */
-  if (cname) 
+  if (cname)
     snprintf_cname((char *)cname, strlen(cname), 0, buf, sizeof(buf));
   else
     strncpy(buf, "(default)", sizeof(buf));
   return buf;
+}
+
+int addr_family(const struct sockaddr_storage *addr) {
+  return ((const struct sockaddr *)addr)->sa_family;
+}
+
+socklen_t addr_len(const struct sockaddr_storage *addr) {
+  if (addr->ss_family == AF_INET6)
+    return sizeof(struct sockaddr_in6);
+  return sizeof(struct sockaddr_in);
+}
+
+in_port_t addr_port(const struct sockaddr_storage *addr) {
+  if (addr->ss_family == AF_INET6)
+    return ((const struct sockaddr_in6 *)addr)->sin6_port;
+  return ((const struct sockaddr_in *)addr)->sin_port;
+}
+
+void addr_set_port(struct sockaddr_storage *addr, in_port_t port) {
+  if (addr->ss_family == AF_INET6)
+    ((struct sockaddr_in6 *)addr)->sin6_port = port;
+  else
+    ((struct sockaddr_in *)addr)->sin_port = port;
+}
+
+const char *addr_ntop(const struct sockaddr_storage *addr, char *buf, size_t buflen) {
+  if (addr->ss_family == AF_INET6)
+    return inet_ntop(AF_INET6, &((const struct sockaddr_in6 *)addr)->sin6_addr,
+                     buf, buflen);
+  return inet_ntop(AF_INET, &((const struct sockaddr_in *)addr)->sin_addr,
+                   buf, buflen);
+}
+
+int addr_cmp(const struct sockaddr_storage *a, const struct sockaddr_storage *b) {
+  if (a->ss_family != b->ss_family)
+    return a->ss_family - b->ss_family;
+  if (a->ss_family == AF_INET6) {
+    const struct sockaddr_in6 *a6 = (const struct sockaddr_in6 *)a;
+    const struct sockaddr_in6 *b6 = (const struct sockaddr_in6 *)b;
+    int r = memcmp(&a6->sin6_addr, &b6->sin6_addr, sizeof(a6->sin6_addr));
+    if (r != 0) return r;
+    return a6->sin6_port - b6->sin6_port;
+  }
+  const struct sockaddr_in *a4 = (const struct sockaddr_in *)a;
+  const struct sockaddr_in *b4 = (const struct sockaddr_in *)b;
+  if (a4->sin_addr.s_addr != b4->sin_addr.s_addr)
+    return (a4->sin_addr.s_addr > b4->sin_addr.s_addr) ? 1 : -1;
+  return a4->sin_port - b4->sin_port;
+}
+
+int addr_parse(const char *str, struct sockaddr_storage *addr) {
+  struct sockaddr_in6 *a6 = (struct sockaddr_in6 *)addr;
+  struct sockaddr_in *a4 = (struct sockaddr_in *)addr;
+
+  memset(addr, 0, sizeof(*addr));
+  if (inet_pton(AF_INET6, str, &a6->sin6_addr) == 1) {
+    a6->sin6_family = AF_INET6;
+    return 1;
+  }
+  if (inet_pton(AF_INET, str, &a4->sin_addr) == 1) {
+    a4->sin_family = AF_INET;
+    return 1;
+  }
+  return 0;
 }

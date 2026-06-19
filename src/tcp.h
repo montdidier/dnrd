@@ -23,6 +23,7 @@
 
 /* Handle any tcp connections */
 void tcp_handle_request();
+void tcp_handle_request6();
 
 #endif  /* _DNRD_TCP_H_ */
 
